@@ -1,0 +1,121 @@
+###############################################################################
+# Backend API tests — product-service (:3001) & order-service (:3002)
+#
+# HOW TO USE
+#   1. Start both services:  cd backend && npm run start:dev
+#   2. Install the VS Code "REST Client" extension (humao.rest-client).
+#   3. Click the "Send Request" link that appears above each request,
+#      TOP TO BOTTOM. IDs are captured automatically from earlier responses
+#      (via {{createProduct.response.body.$.id}}) — no copy/paste needed.
+#
+# No extension? The same calls are in README.md as curl commands.
+###############################################################################
+
+@product = http://localhost:3001/api
+@order   = http://localhost:3002/api
+
+### 1. List seeded products (sanity check the product-service is up)
+GET {{product}}/products
+
+### -------------------------------------------------------------------------
+### 2. Create a product  (response id is reused by later requests below)
+# @name createProduct
+POST {{product}}/products
+Content-Type: application/json
+
+{
+  "name": "USB-C Hub",
+  "description": "7-in-1 USB-C hub",
+  "price": 45.00,
+  "stock": 10,
+  "category": "accessories"
+}
+
+### 3. Get that product back by id
+GET {{product}}/products/{{createProduct.response.body.$.id}}
+
+### 4. Update the product (PATCH — partial update)
+PATCH {{product}}/products/{{createProduct.response.body.$.id}}
+Content-Type: application/json
+
+{ "price": 49.99, "stock": 25 }
+
+### -------------------------------------------------------------------------
+### 5. CREATE AN ORDER  ← the cross-service call (order → product over TCP)
+###    Reserves stock on the product-service and snapshots the product.
+# @name createOrder
+POST {{order}}/orders
+Content-Type: application/json
+
+{
+  "customerName": "Jane Doe",
+  "customerEmail": "jane@mail.com",
+  "items": [
+    { "productId": "{{createProduct.response.body.$.id}}", "quantity": 3 }
+  ]
+}
+
+### 6. Verify stock dropped (was 25 after step 4, expect 22 now)
+GET {{product}}/products/{{createProduct.response.body.$.id}}
+
+### 7. List all orders (each order embeds its product line items)
+GET {{order}}/orders
+
+### 8. Get a single order by id
+GET {{order}}/orders/{{createOrder.response.body.$.id}}
+
+### 9. Advance the order status
+PATCH {{order}}/orders/{{createOrder.response.body.$.id}}/status
+Content-Type: application/json
+
+{ "status": "SHIPPED" }
+
+### 10. Cancel an order → releases the reserved stock back to product-service
+PATCH {{order}}/orders/{{createOrder.response.body.$.id}}/cancel
+
+### 11. Confirm stock was returned (expect 25 again)
+GET {{product}}/products/{{createProduct.response.body.$.id}}
+
+###############################################################################
+# NEGATIVE / ERROR CASES — these SHOULD fail with the noted status codes.
+###############################################################################
+
+### 12. Order for a non-existent product  → expect 404 Not Found
+POST {{order}}/orders
+Content-Type: application/json
+
+{
+  "customerName": "Bob",
+  "customerEmail": "bob@mail.com",
+  "items": [ { "productId": "does-not-exist", "quantity": 1 } ]
+}
+
+### 13. Order quantity beyond available stock → expect 409 Conflict
+POST {{order}}/orders
+Content-Type: application/json
+
+{
+  "customerName": "Bob",
+  "customerEmail": "bob@mail.com",
+  "items": [ { "productId": "{{createProduct.response.body.$.id}}", "quantity": 999999 } ]
+}
+
+### 14. Invalid payload (bad email, empty items) → expect 400 Bad Request
+POST {{order}}/orders
+Content-Type: application/json
+
+{
+  "customerName": "Bob",
+  "customerEmail": "not-an-email",
+  "items": []
+}
+
+### 15. Create product with a negative price → expect 400 Bad Request
+POST {{product}}/products
+Content-Type: application/json
+
+{ "name": "Bad Product", "price": -5 }
+
+### -------------------------------------------------------------------------
+### 16. Clean up — delete the product created above
+DELETE {{product}}/products/{{createProduct.response.body.$.id}}
